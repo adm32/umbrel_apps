@@ -69,6 +69,19 @@ async def get(path: str, **params: str) -> Any:
     return await request("GET", path, params or None)
 
 
+async def proxy_ips(app_id: str) -> set:
+    """The addresses of Umbrel's login proxy in front of an app."""
+    if not available():
+        return set()
+    f = json.dumps({"label": [f"com.docker.compose.project={app_id}", "com.docker.compose.service=app_proxy"]})
+    found = set()
+    for c in await request("GET", "/containers/json", {"filters": f}, timeout=5) or []:
+        for n in ((c.get("NetworkSettings") or {}).get("Networks") or {}).values():
+            if n.get("IPAddress"):
+                found.add(n["IPAddress"])
+    return found
+
+
 # ---------------------------------------------------------------- Umbrel app metadata
 
 _containers_cache: Dict[str, Any] = {"t": 0.0, "data": {}}

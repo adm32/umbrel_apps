@@ -61,6 +61,51 @@ class WhoIsAsking(unittest.TestCase):
         self.assertFalse(A.is_internal(H(), "81.2.69.9"))
 
 
+class OnlyThroughUmbrelsProxy(unittest.TestCase):
+    """Another app on the Umbrel must not get in just because it shares Vitals' network."""
+
+    def test_neighbours_must_sign_in(self):
+        async def go():
+            asked = []
+
+            async def proxy_ips(app_id):
+                asked.append(app_id)
+                return {"10.21.0.40"}
+            old, main.docker_api.proxy_ips, main.gate = main.docker_api.proxy_ips, proxy_ips, main.ProxyGate()
+            try:
+                await main.gate.refresh("10.21.0.40")
+                self.assertTrue(main.gate.allows("10.21.0.40"))
+                self.assertFalse(main.gate.allows("10.21.0.77"))   # a website's container
+                self.assertFalse(main.gate.allows("127.0.0.1"))    # the downloader inside Vitals
+                self.assertEqual(asked, ["adam-vitals"])
+                # after the proxy got a new address, it is found by itself
+                main.gate.at -= 10
+
+                async def moved(app_id):
+                    return {"10.21.0.55"}
+                main.docker_api.proxy_ips = moved
+                await main.gate.refresh("10.21.0.55")
+                self.assertTrue(main.gate.allows("10.21.0.55"))
+                self.assertFalse(main.gate.allows("10.21.0.40"))
+                # the whole server: every address but the login page asks for the password
+                main.gate.at = float("inf")
+                main.gate.ips = {"10.21.0.55"}
+                main.gate.refresh = lambda peer: asyncio.sleep(0)
+                c = TestClient(TestServer(main.make_app()))
+                await c.start_server()
+                try:
+                    for p in ("/api/system", "/api/live", "/api/processes", "/api/yt", "/api/auth/security"):
+                        self.assertEqual((await c.get(p, headers={"Host": "umbrel.local:7468"})).status, 401, p)
+                    for p, b in (("/api/cleaner/scan", {}), ("/api/power", {"action": "reboot"}), ("/api/auth/password", {"password": "taken-over-2026"})):
+                        self.assertIn((await c.post(p, json=b, headers={"Host": "umbrel.local:7468"})).status, (401, 404), p)
+                    self.assertEqual((await c.get("/api/auth/status")).status, 200)  # the health check
+                finally:
+                    await c.close()
+            finally:
+                main.docker_api.proxy_ips, main.gate = old, main.ProxyGate()
+        asyncio.run(go())
+
+
 class Secrets(unittest.TestCase):
     def test_password_hashing(self):
         rec = A.hash_password("correct horse battery")

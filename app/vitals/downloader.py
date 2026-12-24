@@ -3,7 +3,7 @@
 Files land in the Umbrel's Home → Downloads → YouTube folder, owned by the
 Umbrel user so the Files app and network shares can manage them. yt-dlp
 breaks whenever YouTube changes, so it can be updated in place (into the
-app's data folder) without a new Vitals release.
+app's data folder) without a new Vitals release. All of it runs in sandbox.py.
 """
 from __future__ import annotations
 
@@ -12,17 +12,18 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from . import config
+from . import config, sandbox
 from .events import events
-from .util import Job, load_json, run, save_json, stream
+from .util import Job, load_json, save_json, stream
 
-PYLIB = str(config.DATA / "pylib")          # updated yt-dlp lives here, ahead of the bundled one
+QUARANTINE_DAYS = 4  # the automatic update skips newer releases: a poisoned one is usually found by then
 HISTORY = config.DATA / "downloads.json"
 UMBREL_UID = 1000
 
@@ -39,12 +40,6 @@ def dest_dir() -> str:
 
 def display_dir() -> str:
     return "Home / Downloads / YouTube"
-
-
-def env() -> Dict[str, str]:
-    e = dict(os.environ)
-    e["PYTHONPATH"] = PYLIB + (os.pathsep + e["PYTHONPATH"] if e.get("PYTHONPATH") else "")
-    return e
 
 
 def ytdlp_cmd(*args: str) -> List[str]:
@@ -163,12 +158,12 @@ class Downloader:
         return before != len(self.history)
 
     async def version(self) -> str:
-        rc, out, _ = await run_env(ytdlp_cmd("--version"), 20)
+        rc, out, _ = await run_inside(ytdlp_cmd("--version"), 20)
         return out.strip() if rc == 0 else ""
 
     async def info(self, url: str) -> Dict[str, Any]:
         url = check_url(url)
-        rc, out, err = await run_env(ytdlp_cmd("-J", "--no-playlist", "--skip-download", "--", url), 60)
+        rc, out, err = await run_inside(ytdlp_cmd("-J", "--no-playlist", "--skip-download", "--", url), 60)
         if rc != 0 or not out.strip().startswith("{"):
             raise RuntimeError(friendly_error(err or out))
         d = json.loads(out)
@@ -183,7 +178,14 @@ class Downloader:
         dest = dest_dir()
         os.makedirs(dest, exist_ok=True)
         _own(dest)
-        cmd = ytdlp_cmd(*build_args(fmt, quality, dest), "--", url)
+        work = await in_thread(sandbox.new_work)
+        try:
+            return await self._download(job, url, fmt, quality, dest, work)
+        finally:
+            await in_thread(shutil.rmtree, work, True)
+
+    async def _download(self, job: Job, url: str, fmt: str, quality: str, dest: str, work: str) -> Dict[str, Any]:
+        cmd = ytdlp_cmd(*build_args(fmt, quality, sandbox.work_dir(work)), "--", url)
         job.data.update(format=fmt, url=url)
         files: List[str] = []
         tail: List[str] = []
@@ -215,12 +217,12 @@ class Downloader:
             tail.append(line)
             del tail[:-30]
 
-        rc = await stream(cmd, on_line, job, timeout=3600, env=env())
+        rc = await stream(sandbox.command(cmd, work), on_line, job, timeout=3600, env=sandbox.env(work))
         if job.cancelled:
             raise asyncio.CancelledError()
         if rc != 0 or not files:
             raise RuntimeError(friendly_error("\n".join(tail)))
-        path = files[-1]
+        path = await in_thread(sandbox.take_out, work, files[-1], dest)
         _own(path)
         size = os.path.getsize(path) if os.path.exists(path) else 0
         title = re.sub(r"\s*\[[\w-]{6,}\]$", "", os.path.splitext(os.path.basename(path))[0])
@@ -233,20 +235,30 @@ class Downloader:
         out.pop("path")
         return out
 
-    async def update(self) -> str:
+    async def update(self, automatic: bool = False) -> str:
         """pip-install the newest yt-dlp (with its YouTube challenge solver) into the data folder."""
         if self.updating:
             raise RuntimeError("Already updating")
         self.updating = True
         try:
-            os.makedirs(PYLIB, exist_ok=True)
-            rc, out, err = await run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
-                                      "--no-cache-dir", "--upgrade", "--target", PYLIB, "yt-dlp[default]"], 600)
+            pip = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-cache-dir",
+                   "--only-binary", ":all:", "--upgrade", "--target", sandbox.lib_dir()]
+            if automatic and _pip_major() >= 26:
+                pip += ["--uploaded-prior-to", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - QUARANTINE_DAYS * 86400))]
+            rc, out, err = await run_inside(pip + ["yt-dlp[default]"], 600, writable_lib=True)
             if rc != 0:
                 raise RuntimeError((err or out).strip().splitlines()[-1][:200] if (err or out).strip() else "Update failed")
             return await self.version()
         finally:
             self.updating = False
+
+
+def _pip_major() -> int:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return int(version("pip").split(".")[0])
+    except (PackageNotFoundError, ValueError):
+        return 0
 
 
 def _own(path: str) -> None:
@@ -257,19 +269,29 @@ def _own(path: str) -> None:
         pass
 
 
-async def run_env(cmd: List[str], timeout: float) -> Tuple[int, str, str]:
+async def in_thread(fn, *args):
+    return await asyncio.get_running_loop().run_in_executor(None, fn, *args)
+
+
+async def run_inside(cmd: List[str], timeout: float, writable_lib: bool = False) -> Tuple[int, str, str]:
+    """Runs a short command in the sandbox and returns its exit code and output."""
+    work = await in_thread(sandbox.new_work)
     try:
-        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.PIPE, env=env())
-    except FileNotFoundError as e:
-        return 127, "", str(e)
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        return 124, "", "Timed out"
-    return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
+        full = await in_thread(sandbox.command, cmd, work, writable_lib)
+        try:
+            proc = await asyncio.create_subprocess_exec(*full, stdout=asyncio.subprocess.PIPE,
+                                                        stderr=asyncio.subprocess.PIPE, env=sandbox.env(work))
+        except FileNotFoundError as e:
+            return 127, "", str(e)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return 124, "", "Timed out"
+        return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
+    finally:
+        await in_thread(shutil.rmtree, work, True)
 
 
 downloader = Downloader()

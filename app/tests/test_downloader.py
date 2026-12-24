@@ -2,6 +2,7 @@
 import asyncio
 import os
 import sys
+import tempfile
 import unittest
 
 from tests import DATA, write
@@ -9,7 +10,9 @@ from tests import DATA, write
 from vitals import downloader as D
 from vitals.util import Job
 
-FAKE = os.path.join(DATA, "fake_ytdlp.py")
+FAKE_DIR = tempfile.mkdtemp(prefix="vitals-fake-")  # outside DATA, which the downloader can't see
+os.chmod(FAKE_DIR, 0o755)
+FAKE = os.path.join(FAKE_DIR, "fake_ytdlp.py")
 
 
 class Links(unittest.TestCase):

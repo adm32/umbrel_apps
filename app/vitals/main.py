@@ -18,7 +18,7 @@ if config.DEMO:
 
     demo.apply()
 
-from . import netlab, network, studio as studio_mod, widgets  # noqa: E402
+from . import netlab, network, sandbox, studio as studio_mod, widgets  # noqa: E402
 from .devices import devices, norm_mac, wake  # noqa: E402
 from .auth import COOKIE, auth, check_password, client_ip, is_internal, is_local, totp_match, totp_secret, totp_uri  # noqa: E402
 from .downloader import downloader  # noqa: E402
@@ -30,7 +30,7 @@ from .processes import ProcessMonitor  # noqa: E402
 from .sampler import Sampler  # noqa: E402
 
 log = logging.getLogger("vitals")
-VERSION = os.environ.get("APP_VERSION", "1.3.0")
+VERSION = os.environ.get("APP_VERSION", "1.4.0")
 
 
 class State:
@@ -119,13 +119,13 @@ async def slow_loop(app: web.Application) -> None:
         if time.monotonic() - last_smart > 1800:
             last_smart = time.monotonic()
             asyncio.ensure_future(S.sampler.refresh_smart())
-        marker = config.DATA / "pylib" / ".updated"
+        marker = config.DATA / "ytdl" / ".updated"
         stale = not marker.exists() or time.time() - marker.stat().st_mtime > 7 * 86400
         if stale and not jobs.running("ytupdate") and not downloader.updating and time.time() - S.last_yt_check > 6 * 3600:
             S.last_yt_check = time.time()  # YouTube changes often: keep yt-dlp fresh, at most weekly
 
             async def bg_update(job):
-                v = await downloader.update()
+                v = await downloader.update(automatic=True)
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.touch()
                 return {"version": v}
@@ -143,8 +143,17 @@ async def slow_loop(app: web.Application) -> None:
         await asyncio.sleep(network.LatencyMonitor.INTERVAL)
 
 
+def _tidy_downloader() -> None:
+    import shutil
+    shutil.rmtree(config.DATA / "pylib", ignore_errors=True)  # up to 1.4.0 the updated yt-dlp was here
+    for d in (config.DATA / "ytdl").glob("work-*"):  # left over from a job that a restart cut off
+        shutil.rmtree(d, ignore_errors=True)
+    log.info("downloader sandbox: %s", sandbox.level())
+
+
 async def on_startup(app: web.Application) -> None:
     settings.load()
+    await asyncio.get_running_loop().run_in_executor(None, _tidy_downloader)
     S.session = aiohttp.ClientSession(headers={"User-Agent": f"Vitals/{VERSION} (umbrelOS app)"})
     S.sampler = Sampler()
     S.sampler.session = S.session
@@ -440,8 +449,36 @@ async def studio_delete(request: web.Request) -> web.Response:
 ALWAYS_LOGIN = os.environ.get("VITALS_ALWAYS_LOGIN") == "1"  # also ask at home (off by default)
 
 
+class ProxyGate:
+    """At home Vitals opens without its own password, because Umbrel's login is in front of it. That is only
+    true for what comes through Umbrel's proxy: the other apps share a network with Vitals and could
+    call it directly, so a hacked app would get the whole server. This knows the proxy's address."""
+
+    def __init__(self) -> None:
+        self.ips: set = set()
+        self.at = float("-inf")
+
+    async def refresh(self, peer: str) -> None:
+        age = time.monotonic() - self.at
+        if age < 2 or (age < 60 and peer in self.ips):
+            return
+        self.at = time.monotonic()
+        try:
+            found = await docker_api.proxy_ips(config.APP_ID)
+        except Exception:  # Docker is busy or missing: keep what we know
+            return
+        if found:
+            self.ips = found
+
+    def allows(self, peer: str) -> bool:
+        return not self.ips or peer in self.ips  # no proxy found (a development computer): as before
+
+
+gate = ProxyGate()
+
+
 def _local(request: web.Request) -> bool:
-    return not ALWAYS_LOGIN and is_local(request.headers, request.remote, request.host)
+    return not ALWAYS_LOGIN and gate.allows(request.remote or "") and is_local(request.headers, request.remote, request.host)
 
 
 def _https(request: web.Request) -> bool:
@@ -689,7 +726,7 @@ async def export(request: web.Request) -> web.Response:
 async def yt_state(request: web.Request) -> web.Response:
     running = [j.to_dict() for j in jobs._jobs.values() if j.kind == "ytdl" and j.status == "running"]
     return ok({"items": downloader.items(), "folder": downloader_display(), "version": await downloader.version(),
-               "updating": downloader.updating, "running": running})
+               "updating": downloader.updating, "running": running, "sandbox": sandbox.level()})
 
 
 def downloader_display() -> str:
@@ -744,7 +781,7 @@ async def yt_update(request: web.Request) -> web.Response:
     async def run_update(job):
         job.phase = "Downloading the newest yt-dlp"
         v = await downloader.update()
-        (config.DATA / "pylib" / ".updated").touch()
+        (config.DATA / "ytdl" / ".updated").touch()
         return {"version": v}
     return start_job("ytupdate", run_update)
 
@@ -795,6 +832,7 @@ SECURITY_HEADERS = {
 async def auth_mw(request: web.Request, handler):
     """Sign-in is only required when Vitals is reached through a public domain / tunnel."""
     path = request.path
+    await gate.refresh(request.remote or "")
     allowed = (_local(request) or path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES) or _signed_in(request)
                or (path.startswith("/widgets/") and is_internal(request.headers, request.remote)))
     if not allowed:

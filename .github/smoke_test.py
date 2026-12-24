@@ -143,6 +143,7 @@ except urllib.error.HTTPError as e:
 # ---------------------------------------------------------------- downloader
 yt = get("/api/yt")
 check("downloader: yt-dlp installed", bool(yt["version"]), yt["version"])
+check("downloader: runs isolated from the server", yt["sandbox"] == "full", yt["sandbox"])
 for tool in (["ffmpeg", "-version"], ["deno", "--version"]):
     out = subprocess.run(["docker", "exec", "vitals-smoke", *tool], capture_output=True, text=True)
     check(f"downloader: {tool[0]} in the image", out.returncode == 0, out.stdout.splitlines()[0] if out.stdout else out.stderr)

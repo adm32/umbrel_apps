@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: networking
 name: Vitals
-version: "1.3.0"
+version: "1.4.0"
 tagline: Temperatures, power, drive health, network speed and a disk cleaner
 icon: https://raw.githubusercontent.com/adm32/umbrel_apps/main/adam-vitals/icon.svg
 description: >-
@@ -24,6 +24,19 @@ description: >-
   Note: to read hardware sensors, drive health and every app's activity, Vitals runs with full access to your
   Umbrel (privileged mode, host process list and the Docker socket). Only install it from a source you trust.
 releaseNotes: >-
+  Security update.
+
+
+  - The YouTube downloader now runs isolated: a bad video or a poisoned update of it can no longer reach the server
+
+  - Another app on the Umbrel can no longer open Vitals without the password
+
+  - Current versions of everything inside
+
+
+  Before that, in 1.3.0:
+
+
   New in Studio: a downloader and a bars-to-time calculator.
 
 
