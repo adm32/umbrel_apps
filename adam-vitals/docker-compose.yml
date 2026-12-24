@@ -8,7 +8,8 @@ services:
       APP_PORT: 3000
 
   web:
-    image: ghcr.io/adm32/umbrel-vitals:1.4.0
+    # Named by its digest too, so it can only be the image that was tested: this app has full rights here.
+    image: ghcr.io/adm32/umbrel-vitals:1.4.0@sha256:12f82e4ea5bc7932327a1cab075880130c84cc189ad7b690ebde11f1526b14cf
     restart: on-failure
     stop_grace_period: 10s
     # Hardware sensors, power counters (RAPL), S.M.A.R.T. and hot-plugged USB drives need privileged mode.

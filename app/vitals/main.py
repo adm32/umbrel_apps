@@ -145,7 +145,7 @@ async def slow_loop(app: web.Application) -> None:
 
 def _tidy_downloader() -> None:
     import shutil
-    shutil.rmtree(config.DATA / "pylib", ignore_errors=True)  # up to 1.4.0 the updated yt-dlp was here
+    shutil.rmtree(config.DATA / "pylib", ignore_errors=True)  # up to 1.3.0 the updated yt-dlp was here
     for d in (config.DATA / "ytdl").glob("work-*"):  # left over from a job that a restart cut off
         shutil.rmtree(d, ignore_errors=True)
     log.info("downloader sandbox: %s", sandbox.level())
