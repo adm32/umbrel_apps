@@ -6,6 +6,8 @@ services:
       # <app-id>_<service>_1
       APP_HOST: adam-vitals_web_1
       APP_PORT: 3000
+      # Only these four numbers work without the login: the widget on the iPhone can't sign in.
+      PROXY_AUTH_WHITELIST: "/widgets/system"
 
   web:
     # Named by its digest too, so it can only be the image that was tested: this app has full rights here.
@@ -25,5 +27,5 @@ services:
     environment:
       UMBREL_ROOT: ${UMBREL_ROOT}
       APP_ID: adam-vitals
-      APP_VERSION: "1.4.0"
+      APP_VERSION: "1.4.1"
       PORT: 3000

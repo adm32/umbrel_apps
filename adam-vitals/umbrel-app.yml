@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: networking
 name: Vitals
-version: "1.4.0"
+version: "1.4.1"
 tagline: Temperatures, power, drive health, network speed and a disk cleaner
 icon: https://raw.githubusercontent.com/adm32/umbrel_apps/main/adam-vitals/icon.svg
 description: >-
@@ -24,6 +24,12 @@ description: >-
   Note: to read hardware sensors, drive health and every app's activity, Vitals runs with full access to your
   Umbrel (privileged mode, host process list and the Docker socket). Only install it from a source you trust.
 releaseNotes: >-
+  Widget for the iPhone: CPU, memory, temperature and power can be read without the login, and nothing else.
+
+
+  Before that, in 1.4.0:
+
+
   Security update.
 
 
